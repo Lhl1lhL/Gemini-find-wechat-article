@@ -7,9 +7,12 @@ back to web_browser_agent for user verification.
 """
 
 import argparse
+import codecs
 from datetime import datetime, timezone
+import gzip
 from html import unescape
 from html.parser import HTMLParser
+import http.client
 import json
 import re
 import sys
@@ -129,18 +132,38 @@ def _parse_publish_time(html):
     return re.sub(r"<[^>]+>", "", pub).strip() if pub else None
 
 
-def fetch_html(url, timeout=15):
+def _resolve_charset(headers):
+    """Normalize malformed WeChat Content-Type charsets (e.g. 'utf-8,text/html')."""
+    raw_charset = headers.get_content_charset() or "utf-8"
+    candidate = raw_charset.split(",")[0].strip()
+    try:
+        codecs.lookup(candidate)
+        return candidate
+    except LookupError:
+        return "utf-8"
+
+
+def fetch_html(url, timeout=20):
     req = urllib.request.Request(
         url,
         headers={
             "User-Agent": DEFAULT_UA,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Accept-Encoding": "gzip",
         },
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
-        charset = resp.headers.get_content_charset() or "utf-8"
+        try:
+            raw = resp.read()
+        except http.client.IncompleteRead as exc:
+            raw = exc.partial
+        if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+            try:
+                raw = gzip.decompress(raw)
+            except Exception:
+                pass
+        charset = _resolve_charset(resp.headers)
         return resp.geturl(), raw.decode(charset, errors="replace")
 
 
@@ -211,7 +234,7 @@ def parse_article(url, final_url, html):
 def main():
     parser = argparse.ArgumentParser(description="Fetch a public WeChat Official Account article as JSON.")
     parser.add_argument("url", help="Target mp.weixin.qq.com article URL")
-    parser.add_argument("--timeout", type=int, default=15, help="HTTP timeout in seconds (default: 15)")
+    parser.add_argument("--timeout", type=int, default=20, help="HTTP timeout in seconds (default: 20)")
     args = parser.parse_args()
 
     if "mp.weixin.qq.com" not in args.url:
